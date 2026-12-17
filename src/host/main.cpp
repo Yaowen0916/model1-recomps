@@ -13,6 +13,7 @@
 #include "gpu_compose.h"
 #include "controls.h"
 #include "gamepads.h"
+#include "solr1_raw.h"   // Thrustmaster SOL-R1 raw joystick (not in SDL Gamepad's mapping)
 #include "audio_recovery.h"
 #include "audio_frame_clock.h"
 #include "background_saver.h"
@@ -448,6 +449,7 @@ struct pad_state
 	bool menu_was = false, touch_was = false, sticks_was = false;   // the menu's other buttons (edges)
 	int coin_frames = 0, start_delay = -1, start_frames = 0;
 	bool key_start_was = false, key_coin_was = false, pad_coin_was = false, key_menu_was = false;
+	bool solr1_start_was = false, solr1_coin_was = false;
 	bool lb_was = false, rb_was = false, right_stick_was = false;
 	gamepad_back_hold back_hold;
 };
@@ -524,6 +526,13 @@ hotkey read_inputs(model1 &m, SDL_Gamepad *pads[2], pad_state ps[2], const playe
 		if (ks[k.key]) in[k.port] |= k.bit;
 	auto key = [&](SDL_Scancode k) { return k != SDL_SCANCODE_UNKNOWN && ks[k]; };
 	hotkey hk = hotkey::none;
+	// SOL-R1 raw stick (player 1): rescanned once a second, polled every frame
+	static uint64_t solr1_next_scan = 0;
+	if (SDL_GetTicks() >= solr1_next_scan) { solr1::shared().refresh(true); solr1_next_scan = SDL_GetTicks() + 1000; }
+	solr1::snapshot solr1_in = solr1::shared().poll();
+	// The raw stick drives player 1 only on Auto or its own Pad choice;
+	// None / a chosen gamepad means hands off.
+	if (ctl[0].pad_choice != "auto" && ctl[0].pad_choice != "solr1") solr1_in.active = false;
 	for (int p = 0; p < 2; p++) {
 		pad_state &st = ps[p];
 		auto press = [&](int a) {
@@ -538,6 +547,20 @@ hotkey read_inputs(model1 &m, SDL_Gamepad *pads[2], pad_state ps[2], const playe
 		st.key_menu_was = kmenu;
 		for (int a = 0; a < C_COUNT; a++)
 			if (key(ctl[p].key[a])) press(a);
+		if (p == 0 && solr1_in.active) {
+			// the 7 semantics' buttons: triggers are Button 1/2 (laser/gun, torpedo/missile),
+			// Hat1 up is Button 3 (view/smoke), Hat2 left/right steer as digital backup
+			if (solr1_in.trigger1) press(C_BUTTON_1);
+			if (solr1_in.trigger2) press(C_BUTTON_2);
+			if (solr1_in.hat1 & SDL_HAT_UP) press(C_BUTTON_3);
+			// Wing War Smoke (countermeasure): Viper joy.cpl 28, Button 3.
+			// Wing War only -- in SWA Button 3 is Change view, left on Hat1.
+			if (solr1_in.smoke && prof.title.name == "wingwar") press(C_BUTTON_3);
+			if (solr1_in.hat2 & SDL_HAT_LEFT) press(C_LEFT);
+			if (solr1_in.hat2 & SDL_HAT_RIGHT) press(C_RIGHT);
+			if (solr1_in.hat2 & SDL_HAT_UP) press(C_UP);
+			if (solr1_in.hat2 & SDL_HAT_DOWN) press(C_DOWN);
+		}
 		const bool kstart = key(ctl[p].key[C_START]);
 		bool start_held = kstart;
 		if (kstart && !st.key_start_was) press_start();
@@ -547,6 +570,17 @@ hotkey read_inputs(model1 &m, SDL_Gamepad *pads[2], pad_state ps[2], const playe
 		const bool kcoin = key(ctl[p].key[C_COIN]);
 		if (kcoin && !st.key_coin_was && !g_pc_mode) st.coin_frames = 6;
 		st.key_coin_was = kcoin;
+		// SOL-R1 base buttons 5/7 = Coin, 6/8 = Start (player 1): the same
+		// pulses as the keyboard/pad bindings, so stick-only play can start.
+		if (p == 0 && solr1_in.active) {
+			if (solr1_in.coin && !st.solr1_coin_was && !g_pc_mode) st.coin_frames = 6;
+			st.solr1_coin_was = solr1_in.coin;
+			if (solr1_in.start && !st.solr1_start_was) press_start();
+			st.solr1_start_was = solr1_in.start;
+			start_held |= solr1_in.start;
+		} else {
+			st.solr1_coin_was = st.solr1_start_was = false;
+		}
 
 		const uint8_t coin_bit = p ? IN0_COIN2 : IN0_COIN1;
 		const uint8_t start_bit = prof.start_bits[p];
@@ -678,6 +712,16 @@ hotkey read_inputs(model1 &m, SDL_Gamepad *pads[2], pad_state ps[2], const playe
 												axis == game::host_axis::left_y ||
 												axis == game::host_axis::right_x ||
 												axis == game::host_axis::right_y);
+			// SOL-R1 raw axes drive player 1's flight channels (0 roll/yaw, 1 pitch,
+			// 2 throttle in both flight games); keyboard analog keys below still win
+			if (!m.free_cam() && solr1_in.active && p == 0 && channel < 3) {
+				const int raw = channel == 0 ? solr1_in.roll
+					: channel == 1 ? solr1_in.pitch
+					: profile.analog_kinds[channel] == game::analog_kind::pedal
+						? solr1_in.throttle
+						: -solr1_in.throttle;   // centered throttle: low end is faster
+				value = player_controls::analog_value(raw, profile.analog_kinds[channel], neutral, channel < 2);
+			}
 			if (!m.free_cam()) {
 				for (const auto &k : prof.analog_keys) {
 					if (k.channel != int(channel)) continue;
@@ -762,7 +806,7 @@ bool write_marker(const std::string &path, const char *text)
 // with the game's own (its game_host's).
 struct settings
 {
-	int scale = 2, aspect = 0, volume = 100, music = 100, effects = 100, aa = 1, filter = 0;
+	int scale = 1, aspect = 0, volume = 100, music = 100, effects = 100, aa = 1, filter = 0;
 	int crt_colours = 0, brightness = 100, gamma = 100;   // the picture's colours: an arcade monitor's (crt::PRESETS), the player's brightness and gamma (%)
 	int renderer3d = 2;     // the 3D's renderer: 0 the CPU, 1 the GPU, 2 Auto (whichever is quicker here)
 	int graphics = 0;   // Windows GPU driver, from the next start: Auto or Direct3D 12
@@ -773,6 +817,8 @@ struct settings
 	std::string roms_folder;   // where the player keeps the game's zip (vf.zip, vr.zip) (roms_folder = ...; read before the game starts, kept as written)
 	std::string lan_name;
 	bool fullscreen = false, timings = false, arcade = false, smooth_bg = false, show_fps = false;
+	int perf_defaults = 1;   // 1: the performance defaults below have been applied (see load)
+	bool perf_migrated = false;   // this load applied them: the caller marks the settings dirty so they are saved
 	player_controls ctl[2];
 
 	// (game: its own settings too)
@@ -823,6 +869,17 @@ struct settings
 			else fprintf(stderr, "settings: invalid LAN name; a new name will be generated\n");
 		}
 		for (int p = 0; p < 2; p++) ctl[p].load(kv, p, controls);
+		// One-time performance defaults: older settings were saved with a 2x render scale (and, in
+		// Wing War, LOD off and Full draw distance), which is slow on modest machines. The first
+		// load without perf_defaults forces the arcade-weight choices once -- scale 1x here, and
+		// Wing War's load_settings does the same for its two when the key is missing -- then saves
+		// perf_defaults = 1, so a player who later chooses 2x / LOD off / Full in the menu keeps it.
+		if (const auto it = kv.find("perf_defaults"); it == kv.end() || atoi(it->second.c_str()) < 1) {
+			scale = 1;
+			perf_defaults = 1;
+			perf_migrated = true;
+			fprintf(stderr, "settings: performance defaults applied once (render scale 1x); change them in the menu and they will be kept\n");
+		} else perf_defaults = atoi(it->second.c_str());
 		if (game) game->load_settings(kv);
 		// settings from before the Menu button: Arcade mode's View tapped was a coin. It stays one
 		// (as Coin, so the menu is L3 + R3, the touchpad, View + Start or Esc), so a cabinet's coin
@@ -852,6 +909,7 @@ struct settings
 		fprintf(f, "scale = %d\npicture_shape = %d\nfullscreen = %d\nframe_timings = %d\nvolume = %d\narcade_mode = %d\n"
 				"background_filter = %d\nmusic_volume = %d\neffects_volume = %d\nantialiasing = %d\nshow_fps = %d\nscreen_filter = %d\n", scale, aspect,
 				int(fullscreen), int(timings), volume, int(arcade), int(smooth_bg), music, effects, aa, int(show_fps), filter);
+		fprintf(f, "perf_defaults = %d\n", perf_defaults);
 		fprintf(f, "renderer_3d = %d\n", renderer3d);
 		fprintf(f, "fps = %d\n", fps);
 		fprintf(f, "live_monitor = %d\n", live_monitor);
@@ -1305,6 +1363,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 			c.config.fullscreen = shared.fullscreen;
 			c.gpu_retry_pending = cabinets[0]->gpu_retry_pending;
 		}
+		if (c.config.perf_migrated) c.settings_dirty = true;   // saved soon, so the migration happens only once
 		c.config.ctl[1] = {};
 		c.config.ctl[1].pad_choice = "none";
 		if (p == monitor_slot) {
@@ -2427,9 +2486,16 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	auto pad_name = [&](int player) {
 		const auto &choice = bindings[player].pad_choice;
 		if (choice == "none") return std::string("None");
+		if (choice == "solr1") {
+			const std::string raw = player == 0 ? solr1::display_name() : "";
+			return raw.empty() ? std::string("SOL-R1 raw (not connected)") : raw;
+		}
 		if (choice == "auto") {
 			const char *name = pads[player] ? SDL_GetGamepadName(pads[player]) : nullptr;
-			return name && *name ? std::string("Any pad: ") + name : "Any pad (none connected)";
+			std::string raw = player == 0 ? solr1::display_name() : "";
+			if (name && *name)
+				return std::string("Any pad: ") + name + (raw.empty() ? "" : " + " + raw);
+			return raw.empty() ? std::string("Any pad (none connected)") : "Any pad: " + raw;
 		}
 		if (pads[player]) {
 			const char *name = SDL_GetGamepadName(pads[player]);
@@ -2449,6 +2515,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
 	};
 	auto cycle_pad = [&](int player, int direction) {
 		std::vector<std::string> choices{"auto"};
+		if (player == 0 && solr1::connected()) choices.push_back("solr1");
 		int count = 0;
 		SDL_JoystickID *ids = SDL_GetGamepads(&count);
 		if (!ids) {
@@ -5760,15 +5827,16 @@ int main(int argc, char **argv)
 	const std::string settings_path = dir + "/settings.ini";
 	settings cfg;
 	bool cfg_dirty = false;      // saved at exit only when the player changed something
-	// The first run's render scale: 2x everywhere (the pictures are drawn on the CPU, and a thread
-	// count says little about how fast it is); the menu goes higher. Steam sets SteamDeck=1 on the
-	// Deck: fullscreen, 16:10.
-	cfg.scale = 2;
+	// The first run's render scale: 1x, the arcade's own size, so modest machines stay smooth;
+	// the menu goes higher for players who want it. Steam sets SteamDeck=1 on the Deck:
+	// fullscreen, 16:10.
+	cfg.scale = 1;
 	cfg.fps = game::get_video(host_game()).default_fps;
 	if (getenv("SteamDeck")) { cfg.fullscreen = true; cfg.aspect = 2; }
 	for (int p = 0; p < 2; p++)
 		cfg.ctl[p] = player_controls::defaults(p, controls);
 	cfg.load(settings_path, controls, &game_part);
+	if (cfg.perf_migrated) cfg_dirty = true;   // saved at menu close / exit, so the migration happens only once
 	if (hud_benchmark) {
 		cfg.arcade = true;
 		cfg.scale = cfg.aa = 1;
@@ -7022,13 +7090,19 @@ int main(int argc, char **argv)
 		const std::string &c = cfg.ctl[p].pad_choice;
 		const char *nm = pads[p] ? SDL_GetGamepadName(pads[p]) : nullptr;
 		std::string now = pads[p] ? (nm && *nm ? nm : "Gamepad") : "";
+		const std::string raw = p == 0 ? solr1::display_name() : "";
 		if (c == "none") return std::string("None");
-		if (c == "auto") return now.empty() ? std::string("Any pad (none connected)") : "Any pad: " + now;
+		if (c == "solr1") return raw.empty() ? std::string("SOL-R1 raw (not connected)") : raw;
+		if (c == "auto") {
+			if (!now.empty()) return "Any pad: " + now + (raw.empty() ? "" : " + " + raw);
+			return raw.empty() ? std::string("Any pad (none connected)") : "Any pad: " + raw;
+		}
 		return now.empty() ? std::string("Chosen pad (not connected)") : now;
 	};
 	// the pad choices: any free pad, each connected pad, none
 	auto cycle_pad = [&](int p, int d) {
 		std::vector<std::string> opts = { "auto" };
+		if (p == 0 && solr1::connected()) opts.push_back("solr1");
 		int n = 0;
 		SDL_JoystickID *ids = SDL_GetGamepads(&n);
 		for (int i = 0; i < n; i++) opts.push_back(guid_of(ids[i]));

@@ -58,7 +58,7 @@ inline bool refresh_gamepad_slots(SDL_Gamepad **pads, const player_controls *ctl
 	for (int pass = 0; pass < 3; pass++)
 		for (size_t p = 0; p < N; p++) {
 			const std::string &choice = ctl[p].pad_choice;
-			if (next[p] || choice == "none") continue;
+			if (next[p] || choice == "none" || choice == "solr1") continue;  // solr1: raw stick, no gamepad
 			const bool chosen = choice != "auto";
 			if ((pass == 0 && !chosen) || (pass == 1 && chosen)) continue;
 			for (int i = 0; i < count && !next[p]; i++) {
