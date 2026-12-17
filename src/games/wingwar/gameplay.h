@@ -16,8 +16,8 @@ inline constexpr uint32_t MISSILE_STOCK_READ = 0x01fd6f;
 
 struct gameplay_state : game::gameplay_state
 {
-	bool lod = false;
-	bool extended_draw_distance = true;
+	bool lod = true;   // the arcade's distant-model LOD (the host's setting overwrites this)
+	bool extended_draw_distance = false;   // Arcade draw distance (ditto)
 	struct scenery_list {
 		bool started = false, extended = false;
 		std::optional<uint32_t> matrix;

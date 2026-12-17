@@ -146,6 +146,16 @@ public:
 			if (it->second == "on" || it->second == "off") lod = it->second == "on";
 			else fprintf(stderr, "Wing War: invalid lod '%s'; expected on or off\n", it->second.c_str());
 		}
+		// One-time performance defaults (see settings::load in the host): settings saved before
+		// perf_defaults existed carry LOD off and Full draw distance, the slow combination. Force
+		// the arcade's own LOD on and Arcade draw distance once; the host then saves
+		// perf_defaults = 1, so a later menu choice of LOD off / Full is kept. The shared
+		// display settings carry perf_defaults = 1, so syncing cabinets never re-forces this.
+		if (const auto it = settings.find("perf_defaults");
+			it == settings.end() || atoi(it->second.c_str()) < 1) {
+			lod = true;
+			extended = false;
+		}
 		if (ctx) {
 			set_extended_draw_distance(ctx->machine, extended);
 			set_lod(ctx->machine, lod);
@@ -155,7 +165,7 @@ public:
 
 	settings_map shared_display_settings() const override
 	{
-		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
+		return {{"perf_defaults", "1"}, {"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"},
 			{"raytrace_shadows", rt_shadows.value_or(false) ? "on" : "off"},
 			{"shadow_resolution", shadows_half ? "half" : "full"},
 			{"raytrace_reflections", rt_reflections.value_or(false) ? "on" : "off"},
@@ -424,8 +434,8 @@ private:
 				}};
 	}
 	host_context *ctx = nullptr;
-	bool lod = false;
-	bool extended = true;
+	bool lod = true;   // the arcade's distant-model LOD, as the cabinet drew it
+	bool extended = false;   // Arcade draw distance, the cabinet's own visibility range
 	std::optional<bool> rt_shadows, rt_reflections;
 	bool shadows_half = false, reflections_half = false;
 	std::array<int, 7> choices{};

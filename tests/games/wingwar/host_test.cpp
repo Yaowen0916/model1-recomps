@@ -74,6 +74,23 @@ int main(int argc, char **argv)
 		assert(!machine.rt_shadows_enabled() && !machine.rt_reflections_enabled());
 		settings_calls = 0;
 	}
+	{
+		// One-time performance defaults: settings saved before perf_defaults existed (LOD off,
+		// Full draw distance) are forced to the arcade's LOD on / Arcade once; with
+		// perf_defaults = 1 the player's LOD off / Full choice is kept, including through the
+		// shared display settings another cabinet syncs from.
+		auto perf_host = make_game_host();
+		perf_host->load_settings({{"lod", "off"}, {"draw_distance", "extended"}});
+		auto shared = perf_host->shared_display_settings();
+		assert(shared["perf_defaults"] == "1" && shared["lod"] == "on" && shared["draw_distance"] == "arcade");
+		perf_host->load_settings({{"perf_defaults", "1"}, {"lod", "off"}, {"draw_distance", "extended"}});
+		shared = perf_host->shared_display_settings();
+		assert(shared["lod"] == "off" && shared["draw_distance"] == "extended");
+		auto synced_host = make_game_host();
+		synced_host->load_settings(shared);
+		auto synced = synced_host->shared_display_settings();
+		assert(synced["lod"] == "off" && synced["draw_distance"] == "extended");
+	}
 	host->begin_local_boot();
 	machine.write8(0x40f004, 0);
 	machine.write8(0x40f006, 2);
